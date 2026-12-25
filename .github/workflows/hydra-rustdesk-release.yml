@@ -4,6 +4,17 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "0 6 * * *"
+  push:
+    branches:
+      - master
+    paths:
+      - "src/**"
+      - "flutter/**"
+      - "libs/**"
+      - "Cargo.toml"
+      - "build.py"
+      - "hydra/UPSTREAM"
+      - ".github/workflows/hydra-rustdesk-release.yml"
 
 permissions:
   contents: write
