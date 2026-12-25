@@ -84,12 +84,33 @@ fn load_tech_identity_from_env_and_args() {
 
 pub fn tech_display_name() -> Option<String> {
     apply_identity();
-    TECH_NAME.lock().ok().and_then(|g| g.clone())
+    live_tech_name()
 }
 
 pub fn tech_avatar_data_uri() -> Option<String> {
     apply_identity();
-    TECH_AVATAR.lock().ok().and_then(|g| g.clone())
+    live_tech_avatar()
+}
+
+fn live_tech_name() -> Option<String> {
+    match std::env::var(ENV_TECH_NAME) {
+        Ok(v) => {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        Err(_) => TECH_NAME.lock().ok().and_then(|g| g.clone()),
+    }
+}
+
+fn live_tech_avatar() -> Option<String> {
+    match std::env::var(ENV_TECH_AVATAR_B64) {
+        Ok(v) => normalize_avatar_data_uri(&v),
+        Err(_) => TECH_AVATAR.lock().ok().and_then(|g| g.clone()),
+    }
 }
 
 pub fn normalize_avatar_data_uri(raw: &str) -> Option<String> {
@@ -172,6 +193,156 @@ pub fn log_headless_exit() {
     log::info!("Hydra RustDesk: no service or --connect session arguments; exiting without UI");
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HydraConnectLink {
+    pub host: String,
+    pub port: i32,
+    pub tech_name: String,
+    pub avatar_b64: String,
+    pub hub: String,
+    pub wg_config_b64: String,
+    pub password: String,
+}
+
+pub fn parse_hydra_connect_uri(raw: &str) -> Option<HydraConnectLink> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("hydra://")
+        .or_else(|| trimmed.strip_prefix("hydra-rustdesk://"))?;
+    let (authority_and_path, query) = match rest.split_once('?') {
+        Some((left, right)) => (left, right),
+        None => (rest, ""),
+    };
+    let action = authority_and_path.trim_matches('/');
+    if action != "connect" && !action.starts_with("connect/") {
+        return None;
+    }
+    let mut host = String::new();
+    let mut port = DEFAULT_DIRECT_PORT;
+    let mut tech_name = String::new();
+    let mut avatar_b64 = String::new();
+    let mut hub = String::new();
+    let mut wg_config_b64 = String::new();
+    let mut password = String::new();
+    if let Some(path_host) = action.strip_prefix("connect/") {
+        if !path_host.is_empty() {
+            host = path_host.to_owned();
+        }
+    }
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let decoded = urlencoding_decode(value);
+        match key {
+            "host" => host = decoded,
+            "port" => {
+                if let Ok(parsed) = decoded.parse::<i32>() {
+                    if parsed > 0 {
+                        port = parsed;
+                    }
+                }
+            }
+            "tech_name" => tech_name = decoded,
+            "avatar_b64" => avatar_b64 = decoded,
+            "hub" => hub = decoded,
+            "wg_config_b64" => wg_config_b64 = decoded,
+            "password" => password = decoded,
+            _ => {}
+        }
+    }
+    if host.trim().is_empty() {
+        return None;
+    }
+    Some(HydraConnectLink {
+        host: host.trim().to_owned(),
+        port,
+        tech_name,
+        avatar_b64,
+        hub,
+        wg_config_b64,
+        password,
+    })
+}
+
+fn urlencoding_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = &input[i + 1..i + 3];
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            other => {
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn validate_wg_quick_config(config: &str) -> Result<(), String> {
+    let text = config.trim();
+    if text.is_empty() {
+        return Err("WireGuard config is empty".into());
+    }
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("[interface]") {
+        return Err("WireGuard config is missing [Interface]".into());
+    }
+    if !lower.contains("[peer]") {
+        return Err("WireGuard config is missing [Peer]".into());
+    }
+    for key in ["privatekey", "address", "publickey", "endpoint", "allowedips"] {
+        if !lower.contains(key) {
+            return Err(format!("WireGuard config is missing {key}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn wg_quick_from_hub_fields(
+    private_key: &str,
+    address: &str,
+    peer_public: &str,
+    endpoint: &str,
+    allowed_ips: &str,
+) -> Result<String, String> {
+    let config = format!(
+        "[Interface]\nPrivateKey = {private_key}\nAddress = {address}\n\n[Peer]\nPublicKey = {peer_public}\nEndpoint = {endpoint}\nAllowedIPs = {allowed_ips}\n"
+    );
+    validate_wg_quick_config(&config)?;
+    Ok(config)
+}
+
+pub fn manifest_has_windows_fields(json: &str) -> bool {
+    json.contains("\"upstream_version\"")
+        && json.contains("\"version\"")
+        && json.contains("\"sha256\"")
+        && json.contains("\"download_url\"")
+}
+
+pub fn manifest_android_arm64_ok(json: &str) -> bool {
+    json.contains("\"android_arm64\"")
+        && json.contains("\"download_url\"")
+        && json.contains("\"sha256\"")
+        && json.contains("\"size\"")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +394,66 @@ mod tests {
     fn default_direct_port_is_non_conflicting() {
         assert_eq!(default_direct_port(), 21128);
         assert_eq!(APP_ID, "HydraRustDesk");
+    }
+
+    #[test]
+    fn parse_hydra_connect_query_link() {
+        let link = parse_hydra_connect_uri(
+            "hydra://connect?host=10.8.0.12&port=21128&tech_name=Alex%20Rivera&hub=https%3A%2F%2Fhydra.example",
+        )
+        .unwrap();
+        assert_eq!(link.host, "10.8.0.12");
+        assert_eq!(link.port, 21128);
+        assert_eq!(link.tech_name, "Alex Rivera");
+        assert_eq!(link.hub, "https://hydra.example");
+    }
+
+    #[test]
+    fn parse_hydra_rustdesk_connect_link() {
+        let link =
+            parse_hydra_connect_uri("hydra-rustdesk://connect?host=10.8.0.20&tech_name=Sam").unwrap();
+        assert_eq!(link.host, "10.8.0.20");
+        assert_eq!(link.port, 21128);
+        assert_eq!(link.tech_name, "Sam");
+    }
+
+    #[test]
+    fn parse_hydra_connect_rejects_missing_host() {
+        assert!(parse_hydra_connect_uri("hydra://connect?port=21128").is_none());
+        assert!(parse_hydra_connect_uri("rustdesk://connect?host=10.0.0.1").is_none());
+    }
+
+    #[test]
+    fn wireguard_quick_config_requires_interface_and_peer() {
+        let cfg = wg_quick_from_hub_fields(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "10.80.0.2/32",
+            "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+            "hydra.example:51820",
+            "10.8.0.12/32",
+        )
+        .unwrap();
+        assert!(validate_wg_quick_config(&cfg).is_ok());
+        assert!(validate_wg_quick_config("PrivateKey = x").is_err());
+    }
+
+    #[test]
+    fn manifest_schema_keeps_windows_keys_and_android_object() {
+        let json = r#"{
+            "upstream_version": "1.5.5",
+            "version": "1.5.5-hydra.1",
+            "sha256": "abc",
+            "download_url": "https://example/windows.exe",
+            "android_arm64": {
+                "download_url": "https://example/hydra-rustdesk-android-arm64.apk",
+                "sha256": "def",
+                "size": 123
+            }
+        }"#;
+        assert!(manifest_has_windows_fields(json));
+        assert!(manifest_android_arm64_ok(json));
+        assert!(!manifest_android_arm64_ok(
+            r#"{"upstream_version":"1.5.5","version":"1","sha256":"a","download_url":"u"}"#
+        ));
     }
 }
