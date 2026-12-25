@@ -4148,6 +4148,7 @@ void earlyAssert() {
 }
 
 void checkUpdate() {
+  return;
   if (!isWeb) {
     if (!bind.isCustomClient()) {
       platformFFI.registerEventHandler(
@@ -4328,6 +4329,29 @@ String mouseButtonsToPeer(int buttons) {
     default:
       return '';
   }
+}
+
+/// Hydra client banner: decode technician avatars from RAM only.
+Widget? buildHydraMemoryAvatar({
+  required String avatar,
+  required double size,
+  double? borderRadius,
+  Widget? fallback,
+}) {
+  var trimmed = avatar.trim();
+  if (trimmed.isEmpty) return fallback;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return fallback;
+  }
+  if (!trimmed.startsWith('data:image/')) {
+    trimmed = 'data:image/png;base64,$trimmed';
+  }
+  return buildAvatarWidget(
+    avatar: trimmed,
+    size: size,
+    borderRadius: borderRadius,
+    fallback: fallback,
+  );
 }
 
 /// Build an avatar widget from an avatar URL or data URI string.

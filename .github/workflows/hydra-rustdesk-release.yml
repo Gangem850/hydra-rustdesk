@@ -1,0 +1,253 @@
+name: Hydra RustDesk Release
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *"
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  SCITER_RUST_VERSION: "1.75"
+  FLUTTER_VERSION: "3.24.5"
+  LLVM_VERSION: "15.0.6"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  VERSION: "1.5.5"
+  HYDRA_REPO: Gangem850/hydra-rustdesk
+
+jobs:
+  upstream-check:
+    runs-on: ubuntu-22.04
+    outputs:
+      skip_build: ${{ steps.check.outputs.skip_build }}
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Compare upstream stable release with Hydra patches
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_VERSION=$(awk -F= '/^version=/{print $2}' hydra/UPSTREAM)
+          UPSTREAM_COMMIT=$(awk -F= '/^commit=/{print $2}' hydra/UPSTREAM)
+          LATEST_JSON=$(curl -fsSL https://api.github.com/repos/rustdesk/rustdesk/releases/latest)
+          LATEST_TAG=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])' <<<"$LATEST_JSON")
+          LATEST_VERSION=${LATEST_TAG#v}
+          echo "upstream_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          echo "Recorded upstream $UPSTREAM_VERSION ($UPSTREAM_COMMIT); latest stable $LATEST_TAG"
+          if [ "$LATEST_VERSION" = "$UPSTREAM_VERSION" ]; then
+            echo "skip_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git remote add upstream https://github.com/rustdesk/rustdesk.git || true
+          git fetch --no-tags upstream "refs/tags/${LATEST_TAG}:refs/tags/${LATEST_TAG}"
+          git checkout -B hydra-upstream-merge-test HEAD
+          set +e
+          git merge --no-commit --no-ff "refs/tags/${LATEST_TAG}"
+          MERGE_STATUS=$?
+          set -e
+          git merge --abort >/dev/null 2>&1 || true
+          git reset --hard HEAD >/dev/null
+          if [ "$MERGE_STATUS" -ne 0 ]; then
+            ISSUE_TITLE="Hydra patches conflict with upstream ${LATEST_TAG}"
+            EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$ISSUE_TITLE" --json number --jq '.[0].number // empty')
+            if [ -z "$EXISTING" ]; then
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body "$(cat <<EOF
+          Upstream rustdesk/rustdesk released **${LATEST_TAG}**, which is newer than the Hydra base **${UPSTREAM_VERSION}** (\`${UPSTREAM_COMMIT}\`).
+
+          A dry-run merge of \`${LATEST_TAG}\` into this fork reported conflicts with Hydra patches. The Windows release build was skipped so a broken binary is not published.
+
+          Resolve the conflicts on a branch, update \`hydra/UPSTREAM\`, then re-run **Hydra RustDesk Release**.
+          EOF
+          )"
+            fi
+            echo "skip_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip_build=false" >> "$GITHUB_OUTPUT"
+
+  generate-bridge:
+    needs: [upstream-check]
+    if: ${{ needs.upstream-check.outputs.skip_build != 'true' }}
+    uses: ./.github/workflows/bridge.yml
+    with:
+      use-cache: true
+
+  build-windows:
+    needs: [upstream-check, generate-bridge]
+    if: ${{ needs.upstream-check.outputs.skip_build != 'true' }}
+    runs-on: windows-2022
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha256_exe: ${{ steps.meta.outputs.sha256_exe }}
+      sha256_zip: ${{ steps.meta.outputs.sha256_zip }}
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Get Flutter packages
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.SCITER_RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      - name: Install vcpkg dependencies
+        shell: bash
+        run: |
+          $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+
+      - name: Build Hydra RustDesk
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./hydra-rustdesk
+          if (-not (Test-Path ./hydra-rustdesk/hydra-rustdesk.exe)) { throw 'hydra-rustdesk.exe missing from Flutter Release output' }
+
+      - name: Package portable exe and zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          pip3 install --only-binary=:all: --require-hashes -r .github/requirements/portable-pack.txt
+          pushd ./libs/portable
+          python3 ./generate.py -f ../../hydra-rustdesk/ -o . -e ../../hydra-rustdesk/hydra-rustdesk.exe
+          popd
+          mkdir -p dist
+          mv ./target/release/rustdesk-portable-packer.exe ./dist/hydra-rustdesk-windows-x86_64.exe
+          python3 - <<'PY'
+          import os, zipfile
+          root = "hydra-rustdesk"
+          out = "dist/hydra-rustdesk-windows-x86_64.zip"
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+              for dirpath, _, files in os.walk(root):
+                  for name in files:
+                      path = os.path.join(dirpath, name)
+                      zf.write(path, os.path.relpath(path, root))
+          PY
+
+      - name: Write checksums and manifest
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION}-hydra.${GITHUB_RUN_NUMBER}"
+          EXE=dist/hydra-rustdesk-windows-x86_64.exe
+          ZIP=dist/hydra-rustdesk-windows-x86_64.zip
+          SHA_EXE=$(sha256sum "$EXE" | awk '{print $1}')
+          SHA_ZIP=$(sha256sum "$ZIP" | awk '{print $1}')
+          echo "$SHA_EXE  hydra-rustdesk-windows-x86_64.exe" > dist/hydra-rustdesk-windows-x86_64.exe.sha256
+          echo "$SHA_ZIP  hydra-rustdesk-windows-x86_64.zip" > dist/hydra-rustdesk-windows-x86_64.zip.sha256
+          UPSTREAM_VERSION=$(awk -F= '/^version=/{print $2}' hydra/UPSTREAM)
+          TAG="hydra-v${VERSION}"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/hydra-rustdesk-windows-x86_64.exe"
+          python3 - <<PY
+          import json
+          manifest = {
+            "upstream_version": "${UPSTREAM_VERSION}",
+            "version": "${VERSION}",
+            "sha256": "${SHA_EXE}",
+            "download_url": "${DOWNLOAD_URL}",
+            "zip_sha256": "${SHA_ZIP}",
+            "zip_download_url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/hydra-rustdesk-windows-x86_64.zip",
+          }
+          with open("dist/hydra-rustdesk-manifest.json", "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, indent=2)
+              fh.write("\n")
+          PY
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha256_exe=$SHA_EXE" >> "$GITHUB_OUTPUT"
+          echo "sha256_zip=$SHA_ZIP" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_ENV"
+
+      - name: Upload dist
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hydra-rustdesk-windows-x86_64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: [upstream-check, build-windows]
+    if: ${{ needs.upstream-check.outputs.skip_build != 'true' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download dist
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: hydra-rustdesk-windows-x86_64
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.build-windows.outputs.version }}"
+          TAG="hydra-v${VERSION}"
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Hydra RustDesk ${VERSION}" \
+            --notes "$(cat <<EOF
+          Hydra RustDesk Windows x86_64 build.
+
+          - \`hydra-rustdesk-windows-x86_64.exe\` is the self-extracting portable bundle.
+          - \`hydra-rustdesk-windows-x86_64.zip\` is the unpacked runtime for Hub installers (\`hydra-rustdesk.exe\`, \`librustdesk.dll\`, Flutter DLLs, \`data/\`).
+          - Verify with the \`.sha256\` files and \`hydra-rustdesk-manifest.json\`.
+
+          Upstream base: see \`hydra/UPSTREAM\`. License: AGPLv3.
+          EOF
+          )"
