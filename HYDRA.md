@@ -60,8 +60,8 @@ GitHub Release `hydra-rustdesk-windows-x86_64.exe` is a self-extracting portable
 
 ## First cloud build
 
-1. Merge or push this branch to `Gangem850/hydra-rustdesk`.
-2. Open **Actions → Hydra RustDesk Release → Run workflow**.
+1. Merge Hydra RustDesk changes to `master`. The release workflow runs automatically for `src/**`, `flutter/**`, `libs/**`, `Cargo.toml`, `build.py`, `hydra/UPSTREAM`, and the workflow file itself.
+2. Or open **Actions → Hydra RustDesk Release → Run workflow**.
 3. Or wait for the daily schedule (`0 6 * * *` UTC).
 
 If a newer stable `rustdesk/rustdesk` tag changes files this fork patches and a merge would conflict, the workflow opens a GitHub Issue and skips the release.
