@@ -440,7 +440,11 @@ impl Client {
         if hbb_common::is_ip_str(peer) {
             return Ok((
                 (
-                    connect_tcp_local(check_port(peer, RELAY_PORT + 1), None, CONNECT_TIMEOUT)
+                    connect_tcp_local(
+                        check_port(peer, crate::hydra::default_direct_port()),
+                        None,
+                        CONNECT_TIMEOUT,
+                    )
                         .await?,
                     true,
                     None,
@@ -3064,7 +3068,12 @@ impl LoginConfigHandler {
     /// Load [`PeerConfig`].
     pub fn load_config(&self) -> PeerConfig {
         debug_assert!(self.id.len() > 0);
-        PeerConfig::load(&self.id)
+        let existed = PeerConfig::exists(&self.id);
+        let mut config = PeerConfig::load(&self.id);
+        if !existed && (config.view_style.is_empty() || config.view_style == "original") {
+            config.view_style = "adaptive".to_owned();
+        }
+        config
     }
 
     /// Save a [`PeerConfig`] into the handler.
@@ -3816,6 +3825,9 @@ impl LoginConfigHandler {
             .unwrap_or_default();
         }
         avatar = resolve_avatar_url(avatar);
+        if let Some(hydra_avatar) = crate::hydra::tech_avatar_data_uri() {
+            avatar = hydra_avatar;
+        }
         let mut display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME);
         if display_name.is_empty() {
             display_name =
@@ -3831,25 +3843,32 @@ impl LoginConfigHandler {
                     })
                     .unwrap_or_default();
         }
+        if let Some(hydra_name) = crate::hydra::tech_display_name() {
+            display_name = hydra_name;
+        }
         if display_name.is_empty() {
             display_name = crate::username();
         }
-        let display_name = display_name
-            .split_whitespace()
-            .map(|word| {
-                word.chars()
-                    .enumerate()
-                    .map(|(i, c)| {
-                        if i == 0 {
-                            c.to_uppercase().to_string()
-                        } else {
-                            c.to_string()
-                        }
-                    })
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
+        let display_name = if crate::hydra::tech_display_name().is_some() {
+            display_name
+        } else {
+            display_name
+                .split_whitespace()
+                .map(|word| {
+                    word.chars()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            if i == 0 {
+                                c.to_uppercase().to_string()
+                            } else {
+                                c.to_string()
+                            }
+                        })
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         #[cfg(not(target_os = "android"))]
         let my_platform = hbb_common::whoami::platform().to_string();
         #[cfg(target_os = "android")]

@@ -109,6 +109,24 @@ Future<void> main(List<String> args) async {
   } else if (args.contains('--install')) {
     runInstallPage();
   } else {
+    final hydraSessionUi = args.any((a) =>
+        a == '--connect' ||
+        a == '--play' ||
+        a == '--file-transfer' ||
+        a == '--view-camera' ||
+        a == '--port-forward' ||
+        a == '--terminal' ||
+        a == '--rdp' ||
+        a.contains('://connect/') ||
+        a.contains('://play/') ||
+        a.contains('://file-transfer/') ||
+        a.contains('://view-camera/') ||
+        a.contains('://port-forward/') ||
+        a.contains('://terminal/') ||
+        a.contains('://rdp/'));
+    if (!hydraSessionUi) {
+      exit(0);
+    }
     desktopType = DesktopType.main;
     await windowManager.ensureInitialized();
     windowManager.setPreventClose(true);
@@ -293,7 +311,7 @@ void runConnectionManagerScreen() async {
   _runApp(
     '',
     const DesktopServerPage(),
-    MyTheme.currentThemeMode(),
+    ThemeMode.dark,
   );
   final hide = await bind.cmGetConfig(name: "hide_cm") == 'true';
   gFFI.serverModel.hideCm = hide;

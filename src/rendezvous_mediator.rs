@@ -334,7 +334,7 @@ impl RendezvousMediator {
         crate::hbbs_http::sync::start();
         #[cfg(target_os = "windows")]
         if crate::platform::is_installed() && crate::is_server() {
-            crate::updater::start_auto_update();
+            // Hydra Hub manages updates; do not start the upstream checker.
         }
         check_zombie();
         let server = new_server();
@@ -1416,7 +1416,7 @@ fn get_direct_port() -> i32 {
         .parse::<i32>()
         .unwrap_or(0);
     if port <= 0 {
-        port = RENDEZVOUS_PORT + 2;
+        port = crate::hydra::default_direct_port();
     }
     port
 }

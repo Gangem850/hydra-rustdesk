@@ -1,5 +1,8 @@
 <p align="center">
   <img src="res/logo-header.svg" alt="RustDesk - Your remote desktop"><br>
+
+> **Hydra RustDesk** is a side-by-side AGPLv3 fork of RustDesk for Hydra Hub. See [HYDRA.md](HYDRA.md) for identity, ports, Hub integration, and the Windows release workflow.
+
   <a href="#raw-steps-to-build">Build</a> •
   <a href="#how-to-build-with-docker">Docker</a> •
   <a href="#file-structure">Structure</a> •

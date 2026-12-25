@@ -47,6 +47,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     // loads from a path named after the custom client's app name. global_init's first two steps
     // run first, for the custom client: its signature check uses libsodium, and the probe child
     // must not get past its dispatch. global_init repeats both.
+    crate::hydra::apply_identity();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     {
         crate::common::init_sodium();
@@ -70,7 +71,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     let mut _is_run_as_system = false;
     let mut _is_quick_support = false;
     let mut _is_flutter_invoke_new_connection = false;
-    let mut no_server = false;
+    let mut _no_server = false;
     let mut arg_exe = Default::default();
     for arg in std::env::args() {
         if i == 0 {
@@ -98,29 +99,14 @@ pub fn core_main() -> Option<CoreMainAction> {
             } else if arg == "--quick_support" {
                 _is_quick_support = true;
             } else if arg == "--no-server" {
-                no_server = true;
+                _no_server = true;
             } else {
                 args.push(arg);
             }
         }
         i += 1;
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    if args.is_empty() {
-        #[cfg(target_os = "linux")]
-        let should_check_start_tray = crate::check_process("--server", false);
-        // We can use `crate::check_process("--server", false)` on Windows.
-        // Because `--server` process is the System user's process. We can't get the arguments in `check_process()`.
-        // We can assume that self service running means the server is also running on Windows.
-        #[cfg(target_os = "windows")]
-        let should_check_start_tray = crate::platform::is_self_service_running()
-            && crate::platform::is_cur_exe_the_installed();
-        if should_check_start_tray && !crate::check_process("--tray", true) {
-            #[cfg(target_os = "linux")]
-            hbb_common::allow_err!(crate::platform::check_autostart_config());
-            hbb_common::allow_err!(crate::run_me(vec!["--tray"]));
-        }
-    }
+    crate::hydra::strip_hydra_args(&mut args);
     #[cfg(not(debug_assertions))]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     register_breakdown_handler(breakdown_callback);
@@ -145,7 +131,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     if _is_flutter_invoke_new_connection {
         return core_main_invoke_new_connection(std::env::args()).map(CoreMainAction::StartUi);
     }
-    let click_setup = cfg!(windows) && args.is_empty() && crate::common::is_setup(&arg_exe);
+    let click_setup = false;
     if click_setup && !config::is_disable_installation() {
         args.push("--install".to_owned());
         flutter_args.push("--install".to_string());
@@ -233,7 +219,8 @@ pub fn core_main() -> Option<CoreMainAction> {
             crate::platform::try_remove_temp_update_files();
             hbb_common::config::PeerConfig::preload_peers();
         }
-        std::thread::spawn(move || crate::start_server(false, no_server));
+        crate::hydra::log_headless_exit();
+        return None;
     } else {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands must talk to the user `--server` main IPC.
@@ -383,9 +370,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 return None;
             }
         } else if args[0] == "--tray" {
-            if !crate::check_process("--tray", true) {
-                crate::tray::start_tray();
-            }
+            crate::tray::start_tray();
             return None;
         } else if args[0] == "--install-service" {
             log::info!("start --install-service");
@@ -404,12 +389,6 @@ pub fn core_main() -> Option<CoreMainAction> {
             #[cfg(target_os = "linux")]
             {
                 hbb_common::allow_err!(crate::platform::check_autostart_config());
-                std::process::Command::new("pkill")
-                    .arg("-f")
-                    .arg(&format!("{} --tray", crate::get_app_name().to_lowercase()))
-                    .status()
-                    .ok();
-                hbb_common::allow_err!(crate::run_me(vec!["--tray"]));
             }
             #[cfg(windows)]
             crate::privacy_mode::restore_reg_connectivity(true, false);
@@ -421,10 +400,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             #[cfg(target_os = "macos")]
             {
-                let handler = std::thread::spawn(move || crate::start_server(true, false));
-                crate::tray::start_tray();
-                // prevent server exit when encountering errors from tray
-                hbb_common::allow_err!(handler.join());
+                crate::start_server(true, false);
             }
             return None;
         } else if args[0] == "--repair-privacy-mode" {
@@ -746,7 +722,14 @@ pub fn core_main() -> Option<CoreMainAction> {
     }
     //_async_logger_holder.map(|x| x.flush());
     #[cfg(feature = "flutter")]
-    return Some(CoreMainAction::StartUi(flutter_args));
+    {
+        if !crate::hydra::allows_flutter_ui(&args) && !crate::hydra::allows_flutter_ui(&flutter_args)
+        {
+            crate::hydra::log_headless_exit();
+            return None;
+        }
+        return Some(CoreMainAction::StartUi(flutter_args));
+    }
     #[cfg(not(feature = "flutter"))]
     return Some(CoreMainAction::StartUi(args));
 }
