@@ -46,6 +46,10 @@ Launching `hydra-rustdesk` with no service/`--connect`/`--cm` arguments exits wi
 
 The client PC shows a read-only **Technician Connected** banner (`--cm`) with Hub name, RAM-only avatar (initials fallback), Connected status, and a live timer. Permission toggles and Disconnect are removed.
 
+## Android
+
+The combined technician APK is documented in [hydra/ANDROID.md](hydra/ANDROID.md). Package ID `com.hydra.rustdesk`, label Hydra, embedded Hub WebView, L3 WireGuard, and biometric unlock. Windows Hydra RustDesk behavior is unchanged.
+
 ## Windows release artifacts
 
 GitHub Release `hydra-rustdesk-windows-x86_64.exe` is a self-extracting portable pack. Hub installers can ship that single file, or unpack/copy the zip `hydra-rustdesk-windows-x86_64.zip`, which contains:
@@ -56,7 +60,7 @@ GitHub Release `hydra-rustdesk-windows-x86_64.exe` is a self-extracting portable
 - `data/`
 - optional privacy/printer helper files when the CI bundle includes them
 
-`hydra-rustdesk-manifest.json` fields: `upstream_version`, `version`, `sha256`, `download_url`.
+`hydra-rustdesk-manifest.json` fields: `upstream_version`, `version`, `sha256`, `download_url`. Android adds `android_arm64` (`download_url`, `sha256`, `size`) without changing those Windows keys.
 
 ## First cloud build
 

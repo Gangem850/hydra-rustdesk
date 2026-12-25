@@ -2290,6 +2290,15 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       args = urlLinkToCmdArgs(uri);
     }
   }
+  if (isAndroid) {
+    final hydraUri = uri ??
+        ((uriString != null) ? Uri.tryParse(uriString) : null) ??
+        ((cmdArgs != null && cmdArgs.isNotEmpty) ? Uri.tryParse(cmdArgs[0]) : null);
+    if (hydraUri != null &&
+        (hydraUri.scheme == 'hydra' || hydraUri.scheme == 'hydra-rustdesk')) {
+      return true;
+    }
+  }
   if (args == null) {
     return false;
   }

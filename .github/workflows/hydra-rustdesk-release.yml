@@ -13,7 +13,7 @@ on:
       - "libs/**"
       - "Cargo.toml"
       - "build.py"
-      - "hydra/UPSTREAM"
+      - "hydra/**"
       - ".github/workflows/hydra-rustdesk-release.yml"
 
 permissions:
@@ -27,6 +27,10 @@ env:
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VERSION: "1.5.5"
   HYDRA_REPO: Gangem850/hydra-rustdesk
+  ANDROID_FLUTTER_VERSION: "3.24.5"
+  CARGO_NDK_VERSION: "3.1.2"
+  NDK_VERSION: "r28c"
+  RUST_VERSION: "1.75"
 
 jobs:
   upstream-check:
@@ -257,16 +261,218 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  build-android:
+    needs: [upstream-check, generate-bridge]
+    if: ${{ needs.upstream-check.outputs.skip_build != 'true' }}
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha256_apk: ${{ steps.meta.outputs.sha256_apk }}
+      size_apk: ${{ steps.meta.outputs.size_apk }}
+    steps:
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: false
+          docker-images: true
+          swap-storage: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+               clang \
+               cmake \
+               curl \
+               gcc-multilib \
+               git \
+               g++ \
+               g++-multilib \
+               libclang-dev \
+               llvm-dev \
+               nasm \
+               ninja-build \
+               openjdk-17-jdk-headless \
+               pkg-config \
+               unzip \
+               wget
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.ANDROID_FLUTTER_VERSION }}
+
+      - name: Patch flutter
+        run: |
+          cd $(dirname $(dirname $(which flutter)))
+          if [[ "3.24.5" == ${{env.ANDROID_FLUTTER_VERSION}} ]]; then
+            git apply ${{ github.workspace }}/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff
+          fi
+
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1
+        id: setup-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: /opt/artifacts/vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install vcpkg dependencies
+        run: |
+          if ! ./flutter/build_android_deps.sh arm64-v8a; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+        shell: bash
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: "rustfmt"
+
+      - name: Build Hydra RustDesk Android library
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version ${{ env.CARGO_NDK_VERSION }} --locked
+          ./flutter/ndk_arm64.sh
+          mkdir -p ./flutter/android/app/src/main/jniLibs/arm64-v8a
+          cp ./target/aarch64-linux-android/release/liblibrustdesk.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/librustdesk.so
+          cp ${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so ./flutter/android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Prepare Android signing
+        env:
+          HYDRA_ANDROID_KEYSTORE_B64: ${{ secrets.HYDRA_ANDROID_KEYSTORE_B64 }}
+          HYDRA_ANDROID_KEYSTORE_PASS: ${{ secrets.HYDRA_ANDROID_KEYSTORE_PASS }}
+          HYDRA_ANDROID_KEY_ALIAS: ${{ secrets.HYDRA_ANDROID_KEY_ALIAS }}
+          HYDRA_ANDROID_KEY_PASS: ${{ secrets.HYDRA_ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p flutter/android/app
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/flutter/android/app/hydra-release.jks"
+          if [ -n "${HYDRA_ANDROID_KEYSTORE_B64}" ] && [ -n "${HYDRA_ANDROID_KEYSTORE_PASS}" ] && [ -n "${HYDRA_ANDROID_KEY_ALIAS}" ] && [ -n "${HYDRA_ANDROID_KEY_PASS}" ]; then
+            echo "$HYDRA_ANDROID_KEYSTORE_B64" | base64 -d > "$KEYSTORE_PATH"
+            STORE_PASS="$HYDRA_ANDROID_KEYSTORE_PASS"
+            KEY_ALIAS="$HYDRA_ANDROID_KEY_ALIAS"
+            KEY_PASS="$HYDRA_ANDROID_KEY_PASS"
+          else
+            echo "Hydra Android signing secrets are not fully configured; generating an ephemeral release keystore."
+            STORE_PASS="$(openssl rand -hex 16)"
+            KEY_PASS="$STORE_PASS"
+            KEY_ALIAS="hydra"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_PATH" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$STORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=Hydra RustDesk, OU=Hydra, O=Gainesville Event Services, L=Gainesville, ST=GA, C=US"
+          fi
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
+            "$STORE_PASS" "$KEY_PASS" "$KEY_ALIAS" "$KEYSTORE_PATH" > flutter/android/key.properties
+
+      - name: Build Hydra Android APK
+        env:
+          JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+        run: |
+          export PATH=/usr/lib/jvm/java-17-openjdk-amd64/bin:$PATH
+          sed -i "s/org.gradle.jvmargs=-Xmx1024M/org.gradle.jvmargs=-Xmx2g/g" ./flutter/android/gradle.properties
+          pushd flutter
+          flutter build apk --release --target-platform android-arm64 --split-per-abi
+          popd
+          mkdir -p dist
+          mv flutter/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk dist/hydra-rustdesk-android-arm64.apk
+
+      - name: Write Android checksums
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION}-hydra.${GITHUB_RUN_NUMBER}"
+          APK=dist/hydra-rustdesk-android-arm64.apk
+          SHA_APK=$(sha256sum "$APK" | awk '{print $1}')
+          SIZE_APK=$(stat -c%s "$APK")
+          echo "$SHA_APK  hydra-rustdesk-android-arm64.apk" > dist/hydra-rustdesk-android-arm64.apk.sha256
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "sha256_apk=$SHA_APK" >> "$GITHUB_OUTPUT"
+          echo "size_apk=$SIZE_APK" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Android dist
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: hydra-rustdesk-android-arm64
+          path: dist/
+          if-no-files-found: error
+
   release:
-    needs: [upstream-check, build-windows]
+    needs: [upstream-check, build-windows, build-android]
     if: ${{ needs.upstream-check.outputs.skip_build != 'true' }}
     runs-on: ubuntu-22.04
     steps:
-      - name: Download dist
+      - name: Download Windows dist
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: hydra-rustdesk-windows-x86_64
           path: dist
+
+      - name: Download Android dist
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: hydra-rustdesk-android-arm64
+          path: dist
+
+      - name: Add Android fields to manifest
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.build-windows.outputs.version }}"
+          TAG="hydra-v${VERSION}"
+          python3 - <<PY
+          import json
+          path = "dist/hydra-rustdesk-manifest.json"
+          with open(path, encoding="utf-8") as fh:
+              manifest = json.load(fh)
+          manifest["android_arm64"] = {
+              "download_url": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/hydra-rustdesk-android-arm64.apk",
+              "sha256": "${{ needs.build-android.outputs.sha256_apk }}",
+              "size": int("${{ needs.build-android.outputs.size_apk }}"),
+          }
+          with open(path, "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, indent=2)
+              fh.write("\n")
+          PY
 
       - name: Publish GitHub Release
         env:
@@ -279,10 +485,11 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "Hydra RustDesk ${VERSION}" \
             --notes "$(cat <<EOF
-          Hydra RustDesk Windows x86_64 build.
+          Hydra RustDesk Windows x86_64 and Android arm64 build.
 
           - \`hydra-rustdesk-windows-x86_64.exe\` is the self-extracting portable bundle.
           - \`hydra-rustdesk-windows-x86_64.zip\` is the unpacked runtime for Hub installers (\`hydra-rustdesk.exe\`, \`librustdesk.dll\`, Flutter DLLs, \`data/\`).
+          - \`hydra-rustdesk-android-arm64.apk\` is the combined Hydra Hub, WireGuard, and remote desktop app (\`com.hydra.rustdesk\`).
           - Verify with the \`.sha256\` files and \`hydra-rustdesk-manifest.json\`.
 
           Upstream base: see \`hydra/UPSTREAM\`. License: AGPLv3.
