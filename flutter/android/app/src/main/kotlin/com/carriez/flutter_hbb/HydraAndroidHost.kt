@@ -33,8 +33,8 @@ class HydraAndroidHost(private val activity: MainActivity) {
     }
 
     private val executor = Executors.newSingleThreadExecutor()
-    private val wireGuard = HydraWireGuard(activity)
-    private val biometric = HydraBiometric(activity)
+    private val wireGuard by lazy { HydraWireGuard(activity) }
+    private val biometric by lazy { HydraBiometric(activity) }
     private var channel: MethodChannel? = null
     private var overlay: FrameLayout? = null
     private var webView: WebView? = null

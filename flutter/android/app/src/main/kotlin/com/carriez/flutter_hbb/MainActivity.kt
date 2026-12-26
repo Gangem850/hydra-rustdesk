@@ -79,7 +79,10 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var isAudioStart = false
     private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
-    private val hydraHost = HydraAndroidHost(this)
+    // Field initializers run before attachBaseContext(); Hydra helpers need a live Context.
+    private val hydraHostLazy = lazy { HydraAndroidHost(this) }
+    private val hydraHost: HydraAndroidHost
+        get() = hydraHostLazy.value
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -251,6 +254,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        hydraHostLazy.value
         super.onCreate(savedInstanceState)
         if (_rdClipboardManager == null) {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
@@ -265,7 +269,9 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
-        hydraHost.onDestroy()
+        if (hydraHostLazy.isInitialized()) {
+            hydraHost.onDestroy()
+        }
         documentPicker.close()
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:

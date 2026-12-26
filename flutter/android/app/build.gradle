@@ -139,4 +139,5 @@ dependencies {
     implementation "rustls:rustls-platform-verifier:0.1.1"
     implementation "com.wireguard.android:tunnel:1.0.20230706"
     implementation "androidx.biometric:biometric:1.1.0"
+    testImplementation 'junit:junit:4.13.2'
 }

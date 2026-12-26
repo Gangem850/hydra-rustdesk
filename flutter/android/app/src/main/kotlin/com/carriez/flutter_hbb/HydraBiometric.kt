@@ -27,7 +27,7 @@ class HydraBiometric(private val context: Context) {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
     }
 
-    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val prefs by lazy { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
 
     fun status(): Map<String, Any?> {
         val manager = BiometricManager.from(context)
