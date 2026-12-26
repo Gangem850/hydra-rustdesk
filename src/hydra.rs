@@ -189,6 +189,90 @@ pub fn allows_flutter_ui(args: &[String]) -> bool {
         .any(|a| is_session_ui_arg(a) || a == "--install")
 }
 
+/// CLI flags that must run without a Flutter/Sciter window.
+/// `--password` here is the permanent unattended password, not a `--connect` secret.
+pub fn is_headless_cli_arg(arg: &str) -> bool {
+    matches!(
+        arg,
+        "--password"
+            | "--get-id"
+            | "--set-id"
+            | "--install-service"
+            | "--uninstall-service"
+            | "--service"
+            | "--config"
+            | "--server"
+            | "--option"
+            | "--import-config"
+            | "--version"
+            | "--build-date"
+    ) || arg.starts_with("--password=")
+}
+
+pub fn allows_headless_cli(args: &[String]) -> bool {
+    args.first().is_some_and(|a| is_headless_cli_arg(a))
+}
+
+pub fn is_permanent_password_cli(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("--password"))
+        || args.first().is_some_and(|a| a.starts_with("--password="))
+}
+
+/// Read `--password <pw>` / `--password=<pw>` for the permanent-password CLI.
+/// The returned secret must never be written to logs or stdout.
+pub fn permanent_password_from_args(args: &[String]) -> Result<String, String> {
+    if args.is_empty() {
+        return Err("Missing --password value".into());
+    }
+    if let Some(value) = args[0].strip_prefix("--password=") {
+        return Ok(value.to_owned());
+    }
+    if args[0] != "--password" {
+        return Err("Missing --password value".into());
+    }
+    match args.get(1) {
+        Some(value) => Ok(value.clone()),
+        None => Err("Missing --password value".into()),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn local_permanent_password_is_stored(password: &str) -> bool {
+    let (storage, salt) = config::Config::get_local_permanent_password_storage_and_salt();
+    if password.is_empty() {
+        storage.is_empty()
+    } else {
+        !storage.is_empty() && !salt.is_empty()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn store_permanent_password_locally(password: &str) -> Result<(), String> {
+    match crate::trusted_devices::config::set_password(password) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Permanent password was not updated".into()),
+        Err(_) => Err("Failed to store permanent password".into()),
+    }
+}
+
+/// Write `password`/`salt` locally, then notify a running `--server` if IPC is up.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn apply_headless_permanent_password(password: &str) -> Result<(), String> {
+    crate::common::init_sodium();
+    if config::Config::is_disable_change_permanent_password() {
+        return Err("Changing permanent password is disabled".into());
+    }
+    store_permanent_password_locally(password)?;
+    if !local_permanent_password_is_stored(password) {
+        return Err("Permanent password storage was not written".into());
+    }
+    if let Err(err) = crate::ipc::set_permanent_password(password.to_owned()) {
+        log::warn!("Failed to notify running service of permanent password update: {err}");
+    }
+    log::info!("Permanent password updated");
+    Ok(())
+}
+
 pub fn log_headless_exit() {
     log::info!("Hydra RustDesk: no service or --connect session arguments; exiting without UI");
 }
@@ -307,7 +391,13 @@ pub fn validate_wg_quick_config(config: &str) -> Result<(), String> {
     if !lower.contains("[peer]") {
         return Err("WireGuard config is missing [Peer]".into());
     }
-    for key in ["privatekey", "address", "publickey", "endpoint", "allowedips"] {
+    for key in [
+        "privatekey",
+        "address",
+        "publickey",
+        "endpoint",
+        "allowedips",
+    ] {
         if !lower.contains(key) {
             return Err(format!("WireGuard config is missing {key}"));
         }
@@ -375,6 +465,79 @@ mod tests {
         ]));
         assert!(!allows_flutter_ui(&[]));
         assert!(!allows_flutter_ui(&["--server".into()]));
+        assert!(!allows_flutter_ui(&["--password".into(), "secret".into()]));
+    }
+
+    #[test]
+    fn headless_cli_flags_are_not_ui_sessions() {
+        for flag in [
+            "--password",
+            "--get-id",
+            "--install-service",
+            "--uninstall-service",
+            "--service",
+            "--config",
+            "--server",
+        ] {
+            assert!(is_headless_cli_arg(flag), "{flag}");
+            assert!(!allows_flutter_ui(&[flag.into()]), "{flag}");
+            assert!(allows_headless_cli(&[flag.into()]), "{flag}");
+        }
+        assert!(is_headless_cli_arg("--password=secret"));
+        assert!(allows_headless_cli(&["--password".into(), "secret".into()]));
+        assert!(!allows_headless_cli(&[]));
+        assert!(!allows_headless_cli(&[
+            "--connect".into(),
+            "10.0.0.2".into()
+        ]));
+        assert!(!allows_headless_cli(&[
+            "--connect".into(),
+            "10.0.0.2".into(),
+            "--password".into(),
+            "secret".into()
+        ]));
+        assert!(!is_permanent_password_cli(&[
+            "--connect".into(),
+            "10.0.0.2".into(),
+            "--password".into(),
+            "secret".into()
+        ]));
+        assert!(is_permanent_password_cli(&[
+            "--password".into(),
+            "secret".into()
+        ]));
+    }
+
+    #[test]
+    fn permanent_password_cli_reads_value_without_using_connect_password() {
+        assert_eq!(
+            permanent_password_from_args(&["--password".into(), "s3cret".into()]).unwrap(),
+            "s3cret"
+        );
+        assert_eq!(
+            permanent_password_from_args(&["--password=s3cret".into()]).unwrap(),
+            "s3cret"
+        );
+        assert!(permanent_password_from_args(&["--password".into()]).is_err());
+        let err = permanent_password_from_args(&["--password".into()]).unwrap_err();
+        assert!(!err.contains("s3cret"));
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn headless_password_writes_storage_and_salt() {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            *config::APP_NAME.write().unwrap() =
+                format!("HydraRustDeskPwdTest{}", std::process::id());
+        });
+        let password = "hydra-headless-password";
+        apply_headless_permanent_password(password).unwrap();
+        let (storage, salt) = config::Config::get_local_permanent_password_storage_and_salt();
+        assert!(!storage.is_empty());
+        assert!(!salt.is_empty());
+        assert!(!storage.contains(password));
+        assert!(config::Config::has_local_permanent_password());
     }
 
     #[test]
@@ -410,8 +573,8 @@ mod tests {
 
     #[test]
     fn parse_hydra_rustdesk_connect_link() {
-        let link =
-            parse_hydra_connect_uri("hydra-rustdesk://connect?host=10.8.0.20&tech_name=Sam").unwrap();
+        let link = parse_hydra_connect_uri("hydra-rustdesk://connect?host=10.8.0.20&tech_name=Sam")
+            .unwrap();
         assert_eq!(link.host, "10.8.0.20");
         assert_eq!(link.port, 21128);
         assert_eq!(link.tech_name, "Sam");

@@ -421,27 +421,40 @@ pub fn core_main() -> Option<CoreMainAction> {
                 import_config(&filepath);
             }
             return None;
-        } else if args[0] == "--password" {
+        } else if crate::hydra::is_permanent_password_cli(&args) {
             if is_cli_setting_change_disabled() {
                 println!("Settings are disabled!");
-                return None;
+                return Some(CoreMainAction::ExitFailure(hbb_common::anyhow::anyhow!(
+                    "Settings are disabled"
+                )));
             }
             if config::Config::is_disable_change_permanent_password() {
                 println!("Changing permanent password is disabled!");
-                return None;
+                return Some(CoreMainAction::ExitFailure(hbb_common::anyhow::anyhow!(
+                    "Changing permanent password is disabled"
+                )));
             }
-            if args.len() == 2 {
-                if crate::platform::is_installed() && is_root() {
-                    if let Err(err) = crate::ipc::set_permanent_password(args[1].to_owned()) {
-                        println!("{err}");
-                    } else {
-                        println!("Done!");
-                    }
-                } else {
-                    println!("Installation and administrative privileges required!");
+            let password = match crate::hydra::permanent_password_from_args(&args) {
+                Ok(password) => password,
+                Err(err) => {
+                    println!("{err}");
+                    return Some(CoreMainAction::ExitFailure(hbb_common::anyhow::anyhow!(
+                        err
+                    )));
                 }
-            }
-            return None;
+            };
+            return match crate::hydra::apply_headless_permanent_password(&password) {
+                Ok(()) => {
+                    println!("Done!");
+                    None
+                }
+                Err(err) => {
+                    println!("{err}");
+                    Some(CoreMainAction::ExitFailure(hbb_common::anyhow::anyhow!(
+                        err
+                    )))
+                }
+            };
         } else if args[0] == "--set-unlock-pin" {
             if config::Config::is_disable_unlock_pin() {
                 println!("Unlock PIN is disabled!");
