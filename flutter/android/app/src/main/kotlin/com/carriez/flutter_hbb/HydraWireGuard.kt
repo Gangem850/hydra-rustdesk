@@ -19,7 +19,7 @@ class HydraWireGuard(private val context: Context) {
         private const val TAG = "HydraWireGuard"
     }
 
-    private val backend = GoBackend(context.applicationContext)
+    private val backend by lazy { GoBackend(context.applicationContext) }
     private val tunnel = HydraTunnel()
     @Volatile private var connecting = false
     private val prepareLatch = AtomicReference<CountDownLatch?>(null)
